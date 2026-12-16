@@ -1,0 +1,76 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unzip project
+        run: unzip -o DeepCore.zip
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Prepare www and apply patch
+        run: |
+          mkdir -p www
+          cp index.html www/index.html
+          python3 patch.py
+
+      - name: Add Android platform
+        run: npx cap add android
+
+      - name: Generate icons and splash
+        run: |
+          pip install pillow
+          mkdir -p assets
+          python3 - <<'EOF'
+          from PIL import Image
+          i = Image.open('icon.png').convert('RGB')
+          i.save('assets/icon-only.png')
+          Image.new('RGB', (1024, 1024), (0, 0, 0)).save('assets/icon-background.png')
+          f = Image.new('RGBA', (1024, 1024), (0, 0, 0, 0))
+          f.paste(i.resize((676, 676), Image.LANCZOS), (174, 174))
+          f.save('assets/icon-foreground.png')
+          Image.open('splash.png').convert('RGB').save('assets/splash.png')
+          EOF
+          npx capacitor-assets generate --android
+
+      - name: Sync
+        run: npx cap sync android
+
+      - name: Build release APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease
+
+      - name: Align and sign
+        run: |
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          cd android/app/build/outputs/apk/release
+          $BT/zipalign -f -p 4 app-release-unsigned.apk aligned.apk
+          $BT/apksigner sign \
+            --ks $GITHUB_WORKSPACE/ks.p12 \
+            --ks-pass file:$GITHUB_WORKSPACE/ks.pass \
+            --out DeepCore.apk aligned.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DeepCore-apk
+          path: android/app/build/outputs/apk/release/DeepCore.apk
